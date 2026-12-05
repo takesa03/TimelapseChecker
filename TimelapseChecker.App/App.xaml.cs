@@ -13,9 +13,16 @@ public partial class App : Application
     // メッセージを表示したうえで継続できるようにする。
     private void OnDispatcherUnhandledException(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
     {
-        MessageBox.Show(
-            $"予期しないエラーが発生しました:\n{e.Exception}",
-            "TimelapseChecker", MessageBoxButton.OK, MessageBoxImage.Error);
+        string message = $"予期しないエラーが発生しました:\n{e.Exception}";
+        try
+        {
+            DarkMessageBox.Show(message, "TimelapseChecker", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        catch
+        {
+            // 自前のダイアログも出せないときは、標準のメッセージボックスで知らせる
+            MessageBox.Show(message, "TimelapseChecker", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
         e.Handled = true;
     }
 }

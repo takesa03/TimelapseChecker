@@ -9,6 +9,13 @@ using TimelapseChecker.Core;
 
 namespace TimelapseChecker.App.Services;
 
+/// <summary>1枚の判定結果と、その画像の扱い。</summary>
+/// <param name="CatchUp">監視開始時にフォルダにあった画像を、まとめて判定したもの（追いつき）。</param>
+/// <param name="Recorded">履歴ファイルに記録済みの画像（履歴・記録には足さず、表示だけ更新する）。</param>
+/// <param name="IsLast">追いつきの最後の1枚（これだけ警告音の対象にし、プレビューを持つ）。</param>
+/// <param name="Time">判定の時刻（追いつきの画像は、ファイルの更新時刻）。</param>
+public sealed record FrameEvent(CheckResult Result, bool CatchUp, bool Recorded, bool IsLast, DateTime Time);
+
 /// <summary>
 /// フォルダを監視し、新しく出力された画像を順に解析して判定結果を通知する。
 /// FileSystemWatcherの取りこぼしに備えて、定期的なフォルダ走査も併用する。
@@ -30,7 +37,10 @@ public sealed class FolderMonitor : IDisposable
     private Task? poller;
     private string folder = "";
 
-    public event Action<CheckResult>? FrameChecked;
+    public event Action<FrameEvent>? FrameChecked;
+
+    private AnalysisCache? cache;
+    private IReadOnlySet<string> recorded = new HashSet<string>();
     public event Action<string>? Message;
 
     /// <summary>基準画像が設定（または再設定）されたとき、その解析結果（プレビュー含む）を通知する。</summary>
@@ -45,12 +55,15 @@ public sealed class FolderMonitor : IDisposable
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
-    public void Start(string watchFolder)
+    /// <param name="recordedFiles">履歴ファイルに記録済みの画像（フルパス）。追いつきで判定はするが、履歴には足さない。</param>
+    public void Start(string watchFolder, IReadOnlySet<string>? recordedFiles = null)
     {
         folder = watchFolder;
+        recorded = recordedFiles ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        cache = new AnalysisCache(AnalysisCache.DirectoryFor(watchFolder));
 
-        // 起動時点で存在するファイルは判定対象外（これから出力される画像だけを判定する）。
-        // ただし、その中の最初の1枚（ファイル名順）は基準画像として使う。
+        // 起動時点で存在するファイルの最初の1枚（ファイル名順）を基準画像にし、それより後の画像は
+        // 追いつきとしてまとめて判定する（保存してある解析結果があれば、画像を読み直さない）。
         var existing = Directory.EnumerateFiles(folder).Where(IsTarget)
             .OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
         foreach (var f in existing)
@@ -73,11 +86,13 @@ public sealed class FolderMonitor : IDisposable
         {
             // 基準画像の読み込みを済ませてから、新規画像の判定を始める。
             // 先頭の画像に端のノイズ（太陽が画角から外れた状態）がある場合は基準にせず、次の画像を試す。
-            foreach (var candidate in existing.Take(MaxBaselineCandidates))
+            int baselineIndex = -1;
+            for (int i = 0; i < Math.Min(existing.Count, MaxBaselineCandidates); i++)
             {
                 if (token.IsCancellationRequested) break;
-                if (await SetBaselineAsync(candidate, quiet: true)) break;
+                if (await SetBaselineAsync(existing[i], quiet: true)) { baselineIndex = i; break; }
             }
+            if (baselineIndex >= 0) CatchUp(existing.Skip(baselineIndex + 1).ToList(), token);
             await WorkerLoop(token);
         });
         poller = Task.Run(() => PollLoop(token));
@@ -180,6 +195,47 @@ public sealed class FolderMonitor : IDisposable
         return r.Ok;
     }
 
+    /// <summary>
+    /// 監視開始時にあった画像を、ファイル名順に判定する（直近の正常フレームの基準も、続けて監視していた場合と同じになる）。
+    /// 保存してある解析結果があれば画像を読まない。プレビューは最後の1枚だけ作る。
+    /// </summary>
+    private void CatchUp(List<string> files, CancellationToken token)
+    {
+        int done = 0, loaded = 0;
+        for (int i = 0; i < files.Count; i++)
+        {
+            if (token.IsCancellationRequested) return;
+            string path = files[i];
+            bool isLast = i == files.Count - 1;
+            try
+            {
+                var metrics = cache?.TryLoad(path);
+                if (metrics == null)
+                {
+                    metrics = FrameAnalyzer.Analyze(path, withPreview: isLast);
+                    if (metrics == null) continue;
+                    cache?.Save(metrics);
+                    loaded++;
+                }
+                else if (isLast && FrameAnalyzer.LoadPreviews(path) is { } p)
+                {
+                    metrics = AnalysisCache.WithPreviews(metrics, p.Gray, p.Original);
+                }
+
+                CheckResult result;
+                lock (checker) result = checker.Evaluate(metrics);
+                FrameChecked?.Invoke(new FrameEvent(result, CatchUp: true, Recorded: recorded.Contains(path), isLast, File.GetLastWriteTime(path)));
+            }
+            catch (Exception ex)
+            {
+                Message?.Invoke($"解析エラー {Path.GetFileName(path)}: {ex.Message}");
+            }
+            done++;
+            if (loaded > 0 && done % 10 == 0) Message?.Invoke($"監視開始時の画像を判定中: {done}/{files.Count}");
+        }
+        if (files.Count > 0) Message?.Invoke($"監視開始時の画像 {files.Count} 枚を判定しました（読み直し {loaded} 枚、保存済みの解析 {files.Count - loaded} 枚）");
+    }
+
     private bool IsTarget(string path) => extensions.Contains(Path.GetExtension(path));
 
     private void Enqueue(string path)
@@ -231,10 +287,11 @@ public sealed class FolderMonitor : IDisposable
                         Message?.Invoke($"画像を読み込めませんでした: {Path.GetFileName(path)}");
                         continue;
                     }
+                    cache?.Save(metrics);
 
                     CheckResult result;
                     lock (checker) result = checker.Evaluate(metrics);
-                    FrameChecked?.Invoke(result);
+                    FrameChecked?.Invoke(new FrameEvent(result, CatchUp: false, Recorded: false, IsLast: false, DateTime.Now));
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex)

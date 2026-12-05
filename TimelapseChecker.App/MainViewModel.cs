@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
@@ -17,7 +18,12 @@ namespace TimelapseChecker.App;
 
 public class ResultItem
 {
+    /// <summary>撮影日時（リストの時刻・グラフの横軸）。</summary>
     public DateTime Time { get; init; }
+
+    /// <summary>グラフに描く値（面積比・重心ずれ）。</summary>
+    public double Area { get; init; } = 1;
+    public double Shift { get; init; }
     public string FileName { get; init; } = "";
     public string LevelText { get; init; } = "";
     public Brush LevelBrush { get; init; } = Brushes.Gray;
@@ -33,8 +39,6 @@ public class ResultItem
 
 public partial class MainViewModel : ObservableObject
 {
-    private const int MaxHistory = 500;
-
     private readonly JsonStore<AppSettings> settingsStore = new("app_settings.json");
     private readonly AlarmPlayer alarm = new();
     private FolderMonitor? monitor;
@@ -183,11 +187,13 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnSelectedHistoryChanged(ResultItem? value)
     {
+        // グラフに、選んだ画像の位置（縦線）を出す
+        RefreshGraph();
         if (suppressSelection) return;
 
         if (value == null)
         {
-            // 選択中の項目が履歴から消えたとき（500件の上限）など
+            // 選択中の項目が履歴から消えたとき（フォルダの切り替えで履歴を読み直したときなど）
             if (IsPinned) ShowLatestCore(clearSelection: false);
             return;
         }
@@ -283,7 +289,7 @@ public partial class MainViewModel : ObservableObject
     private void InitializeCounts()
     {
         // 履歴の増減に合わせて、異常の件数を数え直す
-        History.CollectionChanged += (_, _) => UpdateErrorCount();
+        History.CollectionChanged += (_, _) => { if (!loadingHistory) UpdateErrorCount(); };
 
         // 監視フォルダのTIFF枚数は、定期的に数え直す（撮影ソフトが新しい画像を出し続けるため）
         fileCountTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
@@ -449,7 +455,7 @@ public partial class MainViewModel : ObservableObject
     /// <summary>操作（ボタン）に対するエラーは、画面下部ではなく警告ダイアログで知らせる。</summary>
     private static void ShowWarning(string message)
     {
-        MessageBox.Show(Application.Current.MainWindow, message, "Timelapse Checker", MessageBoxButton.OK, MessageBoxImage.Warning);
+        DarkMessageBox.Show(Application.Current.MainWindow, message, "Timelapse Checker", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     /// <param name="userInitiated">「監視開始」ボタンなど、利用者の操作による開始か（失敗を警告ダイアログで知らせる）。</param>
@@ -468,7 +474,7 @@ public partial class MainViewModel : ObservableObject
             monitor.FrameChecked += OnFrameChecked;
             monitor.Message += msg => Application.Current.Dispatcher.BeginInvoke(() => StatusMessage = msg);
             monitor.BaselineChanged += OnBaselineChanged;
-            monitor.Start(Settings.WatchFolder);
+            monitor.Start(Settings.WatchFolder, HistoryJournal.LoadRecordedFiles(Settings.WatchFolder));
             monitoredFolder = Settings.WatchFolder;
             if (!string.Equals(historyFolder, monitoredFolder, StringComparison.OrdinalIgnoreCase)) LoadHistory(monitoredFolder);
             HistoryJournal.AppendSession(monitoredFolder, "start", AppVersionText);
@@ -496,7 +502,6 @@ public partial class MainViewModel : ObservableObject
         ShowLatestCore(clearSelection: true);
         UpdatePreviewSelection();
         RefreshFileCount();
-        ResetGraph();
         StatusMessage = $"監視中: {Settings.WatchFolder}";
     }
 
@@ -546,7 +551,7 @@ public partial class MainViewModel : ObservableObject
         {
             string level = inspection.Level == CheckLevel.Warning ? "警告" : "注意";
             string reasons = string.Join("\n", inspection.Reasons.Select(x => "・" + x));
-            var answer = MessageBox.Show(Application.Current.MainWindow,
+            var answer = DarkMessageBox.Show(Application.Current.MainWindow,
                 $"{Path.GetFileName(path)} は、現在の基準画像に対して「{level}」と判定される、エラーのある画像です。\n\n{reasons}\n\n" +
                 "エラーのある画像を基準にすると、以後の判定がずれます。\nそれでも基準画像にしますか？",
                 "Timelapse Checker", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
@@ -610,10 +615,10 @@ public partial class MainViewModel : ObservableObject
         alarm.PlayOnce();
     }
 
-    private void OnFrameChecked(CheckResult r)
+    private void OnFrameChecked(FrameEvent ev)
     {
         // 解析はワーカースレッドで行われるため、UI更新はDispatcher経由
-        Application.Current.Dispatcher.BeginInvoke(() => Apply(r));
+        Application.Current.Dispatcher.BeginInvoke(() => Apply(ev));
     }
 
     private static string BuildDetail(HistoryEntry e) => e.Calibrating
@@ -640,7 +645,9 @@ public partial class MainViewModel : ObservableObject
         var level = (CheckLevel)e.Level;
         return new ResultItem
         {
-            Time = e.Time,
+            Time = e.Captured ?? e.Time,
+            Area = e.Area,
+            Shift = e.Shift,
             FileName = Path.GetFileName(fullPath),
             LevelText = level switch { CheckLevel.Warning => "警告", CheckLevel.Caution => "注意", _ => "正常" },
             LevelBrush = level switch { CheckLevel.Warning => WarningBrush, CheckLevel.Caution => CautionBrush, _ => NormalBrush },
@@ -652,29 +659,63 @@ public partial class MainViewModel : ObservableObject
     }
 
     private string historyFolder = "";
+    private bool loadingHistory;
 
-    /// <summary>フォルダの履歴ファイルから、判定履歴を復元する（最新から最大 MaxHistory 件。ファイルには全件が残る）。</summary>
+    /// <summary>フォルダの履歴ファイルから、判定履歴を全件復元する。</summary>
     private void LoadHistory(string folder)
     {
         historyFolder = folder;
         if (IsPinned) ShowLatestCore(clearSelection: true);
         History.Clear();
-        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) return;
-        foreach (var e in HistoryJournal.LoadRecent(folder, MaxHistory))
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
         {
-            History.Add(BuildItem(e, HistoryJournal.Resolve(folder, e.File)));
+            RefreshGraph();
+            return;
+        }
+        // 件数が多くても速く読めるよう、読み込み中は異常件数を数え直さず、最後に1回だけ数える
+        loadingHistory = true;
+        try
+        {
+            var items = new List<ResultItem>();
+            foreach (var e in HistoryJournal.LoadRecent(folder, int.MaxValue))
+            {
+                string full = HistoryJournal.Resolve(folder, e.File);
+                // v1.1 の記録には撮影日時が無いので、画像ファイルから求める（画像が無ければ判定の時刻）
+                e.Captured ??= File.Exists(full) ? CaptureTime.Get(full, Settings.CaptureTimePattern) : e.Time;
+                items.Add(BuildItem(e, full));
+            }
+            // 撮影日時の新しい順（同じ時刻なら、記録の新しい順）
+            foreach (var item in items.Select((it, i) => (it, i)).OrderByDescending(x => x.it.Time).ThenByDescending(x => x.i))
+            {
+                History.Add(item.it);
+            }
+        }
+        finally
+        {
+            loadingHistory = false;
+            UpdateErrorCount();
+            RefreshGraph();
         }
     }
 
     private static string AppVersionText => System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "";
 
-    private void Apply(CheckResult r)
+    private void Apply(FrameEvent ev)
     {
         if (!IsMonitoring) return;
 
+        var r = ev.Result;
         var m = r.Metrics;
         string name = Path.GetFileName(m.FilePath);
-        var now = DateTime.Now;
+        var now = ev.Time;
+
+        // 監視開始時の画像の追いつき中は、最後の1枚まで表示を切り替えない（履歴にだけ足す）
+        bool showAsLatest = !ev.CatchUp || ev.IsLast;
+        if (!showAsLatest)
+        {
+            if (!ev.Recorded) AddHistory(ev, r, m, name, now);
+            return;
+        }
 
         Level = r.Level;
         latestPath = m.FilePath;
@@ -689,23 +730,7 @@ public partial class MainViewModel : ObservableObject
             _ => (r.IsCalibrating ? "正常（基準取得）" : "正常", NormalBrush),
         };
 
-        var entry = new HistoryEntry
-        {
-            Time = now,
-            File = HistoryJournal.MakeRelative(monitoredFolder, m.FilePath),
-            Level = (int)r.Level,
-            Calibrating = r.IsCalibrating,
-            Reasons = r.Reasons.ToList(),
-            Area = r.AreaRatio,
-            AreaSession = r.AreaRatioSession,
-            Shift = r.Shift,
-            Brightness = r.BrightnessRatio,
-            Unevenness = r.Unevenness,
-            Contrast = r.ContrastRatio,
-            Range = r.RangeRatio,
-            BackgroundLift = r.BackgroundLift,
-            TouchesEdge = m.TouchesEdge,
-        };
+        var entry = ToEntry(r, m, now);
         latestMetricsText = BuildMetricsText(entry);
         if (!IsPinned) MetricsText = latestMetricsText;
 
@@ -721,14 +746,44 @@ public partial class MainViewModel : ObservableObject
 
         RefreshFileCount();
 
-        History.Insert(0, BuildItem(entry, m.FilePath));
-        while (History.Count > MaxHistory) History.RemoveAt(History.Count - 1);
+        // 履歴ファイルに記録済みの画像（前回の監視で判定したもの）は、履歴に足さない
+        if (!ev.Recorded) AddHistory(ev, r, m, name, now, entry);
+        UpdateAlarm(r.Level);
+    }
+
+    private void AddHistory(FrameEvent ev, CheckResult r, FrameMetrics m, string name, DateTime now, HistoryEntry? entry = null)
+    {
+        entry ??= ToEntry(r, m, now);
+        // 撮影日時の新しい順に並べる（監視開始時の画像は、すでにある履歴より古いことがある）
+        var newItem = BuildItem(entry, m.FilePath);
+        int at = 0;
+        while (at < History.Count && History[at].Time > newItem.Time) at++;
+        History.Insert(at, newItem);
 
         HistoryJournal.AppendFrame(monitoredFolder, entry);
         AppendLog(now, name, r);
-        AddGraphPoint(now, r);
-        UpdateAlarm(r.Level);
+        RefreshGraph();
     }
+
+    private HistoryEntry ToEntry(CheckResult r, FrameMetrics m, DateTime now) =>
+        new()
+        {
+            Time = now,
+            Captured = CaptureTime.Get(m.FilePath, Settings.CaptureTimePattern),
+            File = HistoryJournal.MakeRelative(monitoredFolder, m.FilePath),
+            Level = (int)r.Level,
+            Calibrating = r.IsCalibrating,
+            Reasons = r.Reasons.ToList(),
+            Area = r.AreaRatio,
+            AreaSession = r.AreaRatioSession,
+            Shift = r.Shift,
+            Brightness = r.BrightnessRatio,
+            Unevenness = r.Unevenness,
+            Contrast = r.ContrastRatio,
+            Range = r.RangeRatio,
+            BackgroundLift = r.BackgroundLift,
+            TouchesEdge = m.TouchesEdge,
+        };
 
     private void UpdateAlarm(CheckLevel lv)
     {

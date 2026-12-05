@@ -62,6 +62,15 @@ public class AppSettings
     /// <summary>基準画像・最新画像のプレビューを元画像（カラー）で表示するか。falseなら比較用（解析に使うグレースケール）。</summary>
     public bool ShowOriginalImage { get; set; } = true;
 
+    /// <summary>
+    /// ファイル名から撮影の時刻を取り出す正規表現（名前付きグループ h・m・s）。日付はファイルの更新日時から取る。
+    /// 一致しなければ更新日時を撮影日時とする。
+    /// </summary>
+    public string CaptureTimePattern { get; set; } = Services.CaptureTime.DefaultPattern;
+
+    /// <summary>指標の推移グラフの表示範囲（"30m"・"1h"・"3h"・"all"）。</summary>
+    public string GraphRange { get; set; } = "30m";
+
     public CheckerThresholds Thresholds { get; set; } = new();
 }
 

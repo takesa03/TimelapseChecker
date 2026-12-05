@@ -1,5 +1,6 @@
 ﻿using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -12,12 +13,6 @@ namespace TimelapseChecker.App;
 
 public partial class MainWindow : Window
 {
-    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
-    private const int DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19;
-
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int pvAttribute, int cbAttribute);
-
     private readonly MainViewModel viewModel;
     private readonly JsonStore<WindowSettings> windowStore = new("window_settings.json");
 
@@ -45,6 +40,16 @@ public partial class MainWindow : Window
 
         var version = Assembly.GetExecutingAssembly().GetName().Version;
         Title = $"{Title} v{version}";
+
+        // グラフの点をクリックしたら、その画像を右に表示して履歴でも選ぶ
+        AreaChart.DataPointerDown += (_, points) => viewModel.SelectGraphPoint(points.Select(p => p.Context.DataSource));
+        ShiftChart.DataPointerDown += (_, points) => viewModel.SelectGraphPoint(points.Select(p => p.Context.DataSource));
+        // 選んだ項目（グラフから選んだときも）が見えるよう、履歴をスクロールする
+        viewModel.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(MainViewModel.SelectedHistory) && viewModel.SelectedHistory is { } item)
+                HistoryList.ScrollIntoView(item);
+        };
 
         Loaded += (_, _) =>
         {
@@ -323,12 +328,7 @@ public partial class MainWindow : Window
         base.OnSourceInitialized(e);
 
         // タイトルバーもダークにする
-        var hwnd = new WindowInteropHelper(this).Handle;
-        int on = 1;
-        if (DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref on, sizeof(int)) != 0)
-        {
-            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, ref on, sizeof(int));
-        }
+        DarkMessageBox.ApplyDarkTitleBar(this);
     }
 
     private void BrowseFolder_Click(object sender, RoutedEventArgs e)

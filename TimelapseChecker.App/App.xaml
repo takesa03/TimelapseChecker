@@ -9,6 +9,7 @@
             <BooleanToVisibilityConverter x:Key="BoolToVis"/>
             <local:InverseBoolConverter x:Key="InverseBool"/>
             <local:BoolToTextConverter x:Key="BoolToText"/>
+            <local:SelectedBrushConverter x:Key="SelectedBrush"/>
 
             <!-- ダークテーマ カラーパレット（SwitchBotMeterと共通） -->
             <SolidColorBrush x:Key="BackgroundBrush" Color="#1E1E1E"/>

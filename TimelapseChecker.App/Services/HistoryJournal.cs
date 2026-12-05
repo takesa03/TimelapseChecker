@@ -9,7 +9,11 @@ namespace TimelapseChecker.App.Services;
 /// <summary>判定履歴1件分（履歴ファイルの "frame" レコード）。画像の場所は、監視フォルダからの相対パスで持つ。</summary>
 public class HistoryEntry
 {
+    /// <summary>判定した時刻。</summary>
     public DateTime Time { get; set; }
+
+    /// <summary>撮影日時（ファイル名の時刻とファイルの更新日時から求める）。v1.1 の記録には無い。</summary>
+    public DateTime? Captured { get; set; }
 
     /// <summary>監視フォルダからの相対パス（フォルダを移動しても、読み込み時に今のフォルダへ解決できる）。</summary>
     public string File { get; set; } = "";
@@ -70,6 +74,7 @@ public static class HistoryJournal
         {
             ["type"] = "frame",
             ["time"] = e.Time.ToString("o"),
+            ["captured"] = e.Captured?.ToString("o"),
             ["file"] = e.File,
             ["level"] = e.Level,
             ["calibrating"] = e.Calibrating,
@@ -171,6 +176,11 @@ public static class HistoryJournal
                         BackgroundLift = Get(root, "backgroundLift", 0.0),
                         TouchesEdge = Get(root, "touchesEdge", false),
                     };
+                    if (root.TryGetProperty("captured", out var cap) && cap.ValueKind == JsonValueKind.String
+                        && DateTime.TryParse(cap.GetString(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var captured))
+                    {
+                        e.Captured = captured;
+                    }
                     if (root.TryGetProperty("reasons", out var rs) && rs.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var r in rs.EnumerateArray())
@@ -195,6 +205,14 @@ public static class HistoryJournal
         var recent = all.GetRange(skip, all.Count - skip);
         recent.Reverse();
         return recent;
+    }
+
+    /// <summary>履歴ファイルに判定結果が記録済みの画像（今のフォルダでのフルパス）。</summary>
+    public static HashSet<string> LoadRecordedFiles(string folder)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in LoadRecent(folder, int.MaxValue)) set.Add(Resolve(folder, e.File));
+        return set;
     }
 
     private static double Get(JsonElement o, string name, double fallback)

@@ -162,21 +162,48 @@
                     <RowDefinition Height="*" MinHeight="90"/>
                 </Grid.RowDefinitions>
 
-                <!-- 指標の推移（直近30分固定）。黄の破線＝注意、赤の点線＝警告の閾値 -->
-                <TextBlock Grid.Row="0" Margin="0,0,0,4">
-                    <Run Text="指標の推移（直近30分）" FontWeight="Bold"/>
-                    <Run Text="  破線: 注意の閾値 / 点線: 警告の閾値" FontSize="11"
-                         Foreground="{StaticResource TextSecondaryBrush}"/>
-                </TextBlock>
+                <!-- 指標の推移（横軸は撮影日時）。黄の破線＝注意、赤の点線＝警告の閾値、オレンジの縦線＝履歴で選んだ画像 -->
+                <Grid Grid.Row="0" Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                        <Run Text="指標の推移" FontWeight="Bold"/>
+                        <Run Text="  破線: 注意 / 点線: 警告の閾値。点をクリックでその画像を表示" FontSize="11"
+                             Foreground="{StaticResource TextSecondaryBrush}"/>
+                    </TextBlock>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="6,0,0,0">
+                        <StackPanel.Resources>
+                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                <Setter Property="Padding" Value="6,0"/>
+                                <Setter Property="FontSize" Value="11"/>
+                                <Setter Property="Margin" Value="2,0,0,0"/>
+                                <Setter Property="Command" Value="{Binding SetGraphRangeCommand}"/>
+                                <Setter Property="ToolTip" Value="グラフの横軸（撮影日時）の範囲"/>
+                            </Style>
+                        </StackPanel.Resources>
+                        <Button Content="30分" CommandParameter="30m"
+                                Background="{Binding GraphRange, Converter={StaticResource SelectedBrush}, ConverterParameter=30m}"/>
+                        <Button Content="1時間" CommandParameter="1h"
+                                Background="{Binding GraphRange, Converter={StaticResource SelectedBrush}, ConverterParameter=1h}"/>
+                        <Button Content="3時間" CommandParameter="3h"
+                                Background="{Binding GraphRange, Converter={StaticResource SelectedBrush}, ConverterParameter=3h}"/>
+                        <Button Content="全体" CommandParameter="all"
+                                Background="{Binding GraphRange, Converter={StaticResource SelectedBrush}, ConverterParameter=all}"/>
+                    </StackPanel>
+                </Grid>
                 <Grid Grid.Row="1">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <lvc:CartesianChart Grid.Row="0" Margin="0,0,0,4" Background="{StaticResource PanelBrush}"
+                    <lvc:CartesianChart x:Name="AreaChart" Grid.Row="0" Margin="0,0,0,4" Background="{StaticResource PanelBrush}"
+                                        FindingStrategy="CompareOnlyXTakeClosest" Cursor="Hand"
                                         Series="{Binding AreaSeries}" XAxes="{Binding AreaXAxes}"
                                         YAxes="{Binding AreaYAxes}" AnimationsSpeed="0:0:0"/>
-                    <lvc:CartesianChart Grid.Row="1" Background="{StaticResource PanelBrush}"
+                    <lvc:CartesianChart x:Name="ShiftChart" Grid.Row="1" Background="{StaticResource PanelBrush}"
+                                        FindingStrategy="CompareOnlyXTakeClosest" Cursor="Hand"
                                         Series="{Binding ShiftSeries}" XAxes="{Binding ShiftXAxes}"
                                         YAxes="{Binding ShiftYAxes}" AnimationsSpeed="0:0:0"/>
                 </Grid>
@@ -198,7 +225,7 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="判定履歴（新しい順）" FontWeight="Bold" VerticalAlignment="Center"/>
+                    <TextBlock Text="判定履歴（撮影の新しい順）" FontWeight="Bold" VerticalAlignment="Center"/>
                     <TextBlock Grid.Column="1" Text="クリック／↑↓で、その画像を右に表示" FontSize="11" Margin="10,0,6,0"
                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                Foreground="{StaticResource TextDimBrush}"/>
@@ -206,7 +233,7 @@
                             Visibility="{Binding IsPinned, Converter={StaticResource BoolToVis}}"
                             ToolTip="選択を解除して、最新の画像の表示へ戻します（Esc キーでも戻せます）"/>
                 </Grid>
-                <ListBox Grid.Row="1" ItemsSource="{Binding History}" SelectedItem="{Binding SelectedHistory, Mode=TwoWay}"
+                <ListBox x:Name="HistoryList" Grid.Row="1" ItemsSource="{Binding History}" SelectedItem="{Binding SelectedHistory, Mode=TwoWay}"
                          HorizontalContentAlignment="Stretch"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                     <ListBox.ItemTemplate>
@@ -219,6 +246,7 @@
                                     <ColumnDefinition Width="3*"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="{Binding Time, StringFormat=HH:mm:ss}" Margin="0,0,8,0"
+                                           ToolTip="{Binding Time, StringFormat=撮影 yyyy/MM/dd HH:mm:ss}"
                                            Foreground="{StaticResource TextSecondaryBrush}"/>
                                 <TextBlock Grid.Column="1" Text="{Binding LevelText}" Foreground="{Binding LevelBrush}"
                                            FontWeight="Bold" Margin="0,0,8,0"/>
